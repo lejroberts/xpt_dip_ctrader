@@ -99,8 +99,15 @@ class Recorder:
             return
         self._bootstrapped = True
 
-        log("Recorder: fetching symbols and backfilling...")
+        log("Recorder: authenticating and backfilling...")
         try:
+            # Authenticate account (required before any trading operations)
+            res = yield self.client.send(
+                API.account_auth_req(self._acct, os.environ.get("CT_ACCESS_TOKEN", "")),
+                responseTimeoutInSeconds=10,
+            )
+            log(f"Account {self._acct} authenticated")
+
             # Fetch symbol list
             res = yield self.client.send(
                 API.symbols_list_req(self._acct),
