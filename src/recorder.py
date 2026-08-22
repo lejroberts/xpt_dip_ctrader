@@ -104,16 +104,19 @@ class Recorder:
         try:
             # Authenticate account (required before any trading operations)
             # Increase timeout - cTrader can be slow on first auth
-            res = yield self.client.send(
-                API.account_auth_req(self._acct, os.environ.get("CT_ACCESS_TOKEN", "")),
-                responseTimeoutInSeconds=30,
-            )
-            log(f"Account {self._acct} authenticated")
+            try:
+                res = yield self.client.send(
+                    API.account_auth_req(self._acct, os.environ.get("CT_ACCESS_TOKEN", "")),
+                    responseTimeoutInSeconds=60,
+                )
+                log(f"Account {self._acct} authenticated")
+            except Exception as e:
+                log(f"Account auth attempt: {e} (continuing anyway)")
 
             # Fetch symbol list
             res = yield self.client.send(
                 API.symbols_list_req(self._acct),
-                responseTimeoutInSeconds=15,
+                responseTimeoutInSeconds=60,
             )
             res = API.extract(res)
             for sym in res.symbolId:
@@ -138,7 +141,7 @@ class Recorder:
                     now_ms=int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000),
                     lookback_days=10,
                 ),
-                responseTimeoutInSeconds=45,
+                responseTimeoutInSeconds=90,
             )
             res = API.extract(res)
             for bar in res.trendbar:
@@ -155,7 +158,7 @@ class Recorder:
             # Subscribe to spot ticks
             res = yield self.client.send(
                 API.subscribe_spots_req(self._acct, [SYMBOL_ID]),
-                responseTimeoutInSeconds=15,
+                responseTimeoutInSeconds=60,
             )
             log("Subscribed to spot ticks")
 
@@ -184,7 +187,7 @@ class Recorder:
                         ),
                         lookback_days=2,
                     ),
-                    responseTimeoutInSeconds=15,
+                    responseTimeoutInSeconds=60,
                 )
                 res = API.extract(res)
                 for bar in res.trendbar:
