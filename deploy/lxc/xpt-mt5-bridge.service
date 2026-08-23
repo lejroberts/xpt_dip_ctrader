@@ -1,0 +1,34 @@
+# The Wine half. Runs a virtual display, the MetaTrader 5 terminal, and the RPyC
+# server that native Linux Python talks to. This unit holds no credentials — the
+# terminal remembers its own login, entered once over VNC by a human.
+[Unit]
+Description=MT5 terminal under Wine + RPyC bridge (XPT dip)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=/opt/xpt
+Environment=WINEPREFIX=@PREFIX@
+Environment=WINEARCH=win64
+Environment=WINEDEBUG=-all
+Environment=DISPLAY=:99
+# Xvfb, then the terminal, then the bridge. The sleeps are not elegance, they
+# are the terminal needing time to attach to the broker before the bridge
+# starts answering questions about it.
+ExecStart=/usr/bin/xvfb-run -a -n 99 --server-args=-screen\x200\x201280x1024x24 \
+    /bin/bash -c 'wine "@PREFIX@/drive_c/Program Files/MetaTrader 5/terminal64.exe" & \
+                  sleep 45 ; \
+                  exec wine /opt/xpt/bin/mt5server.exe --host 127.0.0.1 --port 18812'
+ExecStopPost=/usr/bin/wineserver -k
+Restart=always
+RestartSec=30
+# A terminal that has been OOM-killed looks exactly like a quiet market. Make
+# the kernel prefer almost anything else.
+OOMScoreAdjust=-500
+StandardOutput=append:/opt/xpt/log/bridge.log
+StandardError=append:/opt/xpt/log/bridge.log
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+# Bars and observed spread. Trades nothing, and has no import path that could —
+# tests/test_transport.py proves that in a clean subprocess, for both brokers.
+# Safe to run from day one, before any of the rest has been reviewed.
+[Unit]
+Description=XPTUSD bar and spread recorder (cTrader)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@
+Environment=XPT_BROKER=ctrader
+ExecStart=@VENV@/bin/python @REPO@/src/recorder.py --backfill
+Restart=always
+RestartSec=30
+StandardOutput=append:@REPO@/journal/recorder.log
+StandardError=append:@REPO@/journal/recorder.log
+
+[Install]
+WantedBy=multi-user.target

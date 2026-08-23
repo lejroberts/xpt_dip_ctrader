@@ -1,10 +1,26 @@
-.venv/
-__pycache__/
-*.pyc
-.pytest_cache/
-journal/
+# Secrets. Never commit. There is no exception to this.
 config.env
-*.log
+*.env
+!config.env.template
+*.pem
+*.key
+id_rsa*
+
+# Live records — machine-local, not source. The directory ships; its contents don't.
+journal/*
+!journal/.gitkeep
+data/live/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# OS
+Thumbs.db
+desktop.ini
 .DS_Store
-.vscode/
-.idea/
+Trading/

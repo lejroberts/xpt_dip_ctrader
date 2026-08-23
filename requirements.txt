@@ -1,0 +1,29 @@
+# The rule, the risk gate and all 84 tests are standard library only, on purpose:
+# the parts that decide and the parts that refuse must be runnable and reviewable
+# anywhere, including on a container that has no terminal at all.
+#
+# Everything below is only needed on the machine that actually reaches a broker.
+
+# cTrader Open API (XPT_BROKER=ctrader, the default). Pure Python over a TCP
+# socket — no terminal, no GUI, no Wine. Runs on the LXC container as-is, which
+# is why this is the recommended path.
+ctrader-open-api>=0.9.2
+protobuf>=4.21
+Twisted>=22.10
+
+# --- MetaTrader 5 path only (XPT_BROKER=mt5). Skip if you are on cTrader. ---
+# The official client. Windows only — it talks to a terminal on the same machine
+# over shared memory. MT5_TRANSPORT=native.
+MetaTrader5>=5.0.45 ; platform_system == "Windows"
+
+# The Linux half of the Wine bridge (MT5_TRANSPORT=bridge). Talks RPyC to a
+# server running inside the Wine prefix next to the terminal. See
+# docs/LXC_SETUP.md — this does NOT make MT5 run natively on Linux, it moves the
+# terminal behind a socket.
+mt5linux>=0.1.8 ; platform_system == "Linux"
+rpyc>=5.3 ; platform_system == "Linux"
+
+# Optional, for ad-hoc analysis of journal/ and data/live/. Not imported by any
+# module in src/.
+# pandas>=2.0
+# numpy>=1.24

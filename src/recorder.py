@@ -1,256 +1,262 @@
-#!/usr/bin/env python3
-"""Phase 1 Recorder - simplified version reusing pairs_ctrader session layer."""
+"""
+recorder.py — writes bars and the observed bid/ask spread to disk. Trades nothing.
+
+    python src/recorder.py              loop, samples the spread every 60s
+    python src/recorder.py --once       one pass (Task Scheduler)
+    python src/recorder.py --backfill   pull as much H1 history as the broker serves
+
+This file imports neither `ct_session` nor `mt5_session` — the two modules that
+contain every line of order-sending code in this repository — and never calls
+order_send. It has no code path to placing an order: not behind a flag, not
+behind a config switch. `tests/test_transport.py` checks that in a clean
+subprocess rather than trusting this paragraph. It is the one process that can
+safely run before anything else has been reviewed.
+
+Works against either broker. On cTrader it holds the same Open API socket the
+pairs bot uses, on the second account.
+
+Why it matters more than it looks. The strategy's entire net margin is about 10
+basis points against an assumed 11 bp round-trip cost, and that 11 bp is IC
+Markets' PUBLISHED AVERAGE, not a measurement of this account at the hours this
+bot actually trades. If the real spread is 15 bp, there is no strategy. Nothing
+else in this repository can answer that question. This file can, in 48 hours.
+"""
 from __future__ import annotations
+
+import argparse
 import csv
 import datetime as dt
 import os
+import sys
 import time
-from collections import deque
-from twisted.internet import defer, reactor
 
-import ctrader_api as API
-from pairs_ctrader import _load_config, log
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-_load_config()
+# Read-only paths only. Neither ct_session nor mt5_session may be imported here.
+from ct_transport import load_config                                # noqa: E402
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(HERE, "data")
-os.makedirs(DATA_DIR, exist_ok=True)
+DATA = os.path.join(ROOT, "data", "live")
+JOURNAL = os.path.join(ROOT, "journal")
+os.makedirs(DATA, exist_ok=True)
+os.makedirs(JOURNAL, exist_ok=True)
+LOG_PATH = os.path.join(JOURNAL, "recorder.log")
 
-INSTRUMENT = "XPTUSD"
-SYMBOL_ID = None
-M5_BARS = deque(maxlen=600)
-SPREAD_LOG = []
-SEEN_M5_TIMES = set()
-LAST_SPREAD_WRITE = 0
-DAILY_RECONCILE_DONE = False
-TODAY_DATE = None
+# Recorded but NOT traded. Cheap to keep, and it leaves a cross-metal question
+# open for a year from now. Adding an instrument to the bot is a separate,
+# evidence-backed decision — see the kickoff, "things you will be tempted to do".
+EXTRA = ["XAUUSD", "XAGUSD", "XPDUSD"]
 
 
-def log_bar(timestamp_utc, close, volume=0):
-    """Append M5 bar to CSV."""
-    csv_path = os.path.join(DATA_DIR, "xpt_m5.csv")
-    new = not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0
-    with open(csv_path, "a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["timestamp", "close", "volume"])
+def log(msg: str) -> None:
+    line = f"{dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}  {msg}"
+    print(line, flush=True)
+    with open(LOG_PATH, "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+
+
+def open_reader(symbol: str):
+    """A read-only connection to whichever broker is configured.
+
+    Deliberately does NOT go through broker.open_broker(): that factory imports
+    the trading adapters, and this process must not have them in its import
+    graph at all.
+    """
+    which = os.environ.get("XPT_BROKER", "ctrader").strip().lower()
+    if which == "ctrader":
+        from ct_reader import CtReader
+        return CtReader(symbol, dry_run=True, log=log).connect()
+    if which == "mt5":
+        from mt5_reader import Mt5Reader
+        return Mt5Reader(symbol, log=log).connect()
+    raise SystemExit(f"XPT_BROKER={which!r}; expected 'ctrader' or 'mt5'")
+
+
+# ---------------------------------------------------------------- bars
+
+def bars_path(symbol: str) -> str:
+    return os.path.join(DATA, f"{symbol}_H1.csv")
+
+
+def existing_bar_times(path: str) -> set:
+    if not os.path.exists(path):
+        return set()
+    with open(path, newline="", encoding="utf-8") as fh:
+        return {int(r["ts"]) for r in csv.DictReader(fh) if r.get("ts")}
+
+
+def write_bars(symbol: str, bars) -> int:
+    """Append only bars we do not already have. Dedupe on timestamp.
+
+    `bars` are xpt_dip.Bar objects from whichever reader is in use, so this
+    function never learns which broker they came from. Note that MT5 timestamps
+    are broker server time and cTrader's are UTC — the column is labelled
+    `broker_time` for that reason. The rule uses bar ORDER only, so the
+    difference does not affect a decision, but it does affect anyone reading
+    the file later. Do not silently "fix" one to match the other.
+    """
+    path = bars_path(symbol)
+    have = existing_bar_times(path)
+    new = not os.path.exists(path)
+    added = 0
+    with open(path, "a", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
         if new:
-            w.writeheader()
-        w.writerow({"timestamp": timestamp_utc, "close": close, "volume": volume})
+            w.writerow(["ts", "broker_time", "open", "high", "low", "close"])
+        for b in bars:
+            if b.ts in have:
+                continue
+            w.writerow([b.ts, utcs(b.ts), f"{b.o:.4f}", f"{b.h:.4f}",
+                        f"{b.l:.4f}", f"{b.c:.4f}"])
+            have.add(b.ts)
+            added += 1
+    return added
 
 
-def log_spread(timestamp_utc, bid, ask):
-    """Calculate and queue spread in basis points."""
-    if bid is None or ask is None or bid <= 0:
+def check_gaps(symbol: str) -> None:
+    """A recorder that quietly stops is worse than no recorder. Say so loudly."""
+    path = bars_path(symbol)
+    if not os.path.exists(path):
         return
-    mid = (bid + ask) / 2.0
-    spread_bp = (ask - bid) / mid * 10000.0
-    SPREAD_LOG.append((timestamp_utc, spread_bp))
-
-
-def flush_spreads():
-    """Write accumulated spreads to CSV."""
-    if not SPREAD_LOG:
+    with open(path, newline="", encoding="utf-8") as fh:
+        ts = sorted(int(r["ts"]) for r in csv.DictReader(fh) if r.get("ts"))
+    if len(ts) < 3:
         return
-    csv_path = os.path.join(DATA_DIR, "xpt_spread.csv")
-    new = not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0
-    with open(csv_path, "a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["timestamp", "spread_bp"])
+    gaps = []
+    for a, b in zip(ts, ts[1:]):
+        hours = (b - a) / 3600.0
+        # Weekends are expected: the metals market closes Friday and reopens
+        # Sunday evening, about 48-50 hours. Anything else is a gap worth naming.
+        if hours > 1.5 and not (46 <= hours <= 52):
+            gaps.append((a, b, hours))
+    log(f"{symbol}: {len(ts)} bars, {utcs(ts[0])} -> {utcs(ts[-1])}, "
+        f"{len(gaps)} unexplained gap(s)")
+    for a, b, h in gaps[-5:]:
+        log(f"  gap {h:.0f}h  {utcs(a)} -> {utcs(b)}")
+
+
+def utcs(ts: int) -> str:
+    return dt.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+# ---------------------------------------------------------------- spread
+
+def sample_spread(readers) -> None:
+    """One row per symbol per call. This is the file GATE 1 is decided on."""
+    path = os.path.join(DATA, "spread.csv")
+    new = not os.path.exists(path)
+    stamp = dt.datetime.now(dt.timezone.utc)
+    with open(path, "a", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
         if new:
-            w.writeheader()
-        for ts, bp in SPREAD_LOG:
-            w.writerow({"timestamp": ts, "spread_bp": bp})
-    log(f"xpt_spread: wrote {len(SPREAD_LOG)} measurements")
-    SPREAD_LOG.clear()
+            w.writerow(["utc", "hour_utc", "dow", "symbol", "bid", "ask",
+                        "spread_abs", "spread_bp"])
+        for name, reader in readers.items():
+            try:
+                bid, ask, bp = reader.tick()
+            except Exception:
+                # A stale or missing quote is not a row. Recording the last
+                # known price as though it were current is how a spread study
+                # ends up describing a market that was closed.
+                continue
+            w.writerow([stamp.strftime("%Y-%m-%d %H:%M:%S"), stamp.hour,
+                        stamp.strftime("%a"), name, f"{bid:.4f}", f"{ask:.4f}",
+                        f"{ask - bid:.4f}", f"{bp:.2f}"])
 
 
-def reconcile_daily():
-    """Log end-of-day row counts."""
-    global DAILY_RECONCILE_DONE, TODAY_DATE
-    today = dt.datetime.now(dt.timezone.utc).date()
-    if TODAY_DATE == today and DAILY_RECONCILE_DONE:
+def spread_summary() -> None:
+    path = os.path.join(DATA, "spread.csv")
+    if not os.path.exists(path):
+        log("no spread samples yet")
         return
-    TODAY_DATE = today
-    DAILY_RECONCILE_DONE = True
-    csv_path = os.path.join(DATA_DIR, "xpt_m5.csv")
-    if os.path.exists(csv_path):
+    by_symbol = {}
+    for r in csv.DictReader(open(path, newline="", encoding="utf-8")):
+        by_symbol.setdefault(r["symbol"], []).append(float(r["spread_bp"]))
+    for sym, vals in sorted(by_symbol.items()):
+        vals.sort()
+        n = len(vals)
+        mean = sum(vals) / n
+        med = vals[n // 2]
+        p90 = vals[int(n * 0.90)]
+        flag = ""
+        if sym.startswith("XPT"):
+            flag = ("   <-- ASSUMED 11.0 bp in the backtest"
+                    + ("  ** WORSE — see GATE 1 **" if mean > 13 else ""))
+        log(f"{sym}: n={n}  mean {mean:.1f} bp  median {med:.1f}  p90 {p90:.1f}{flag}")
+
+
+# ---------------------------------------------------------------- main
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="XPTUSD bar and spread recorder")
+    ap.add_argument("--once", action="store_true")
+    ap.add_argument("--backfill", action="store_true",
+                    help="pull as much H1 history as the broker will serve")
+    ap.add_argument("--summary", action="store_true",
+                    help="print the spread summary and exit (no connection)")
+    ap.add_argument("--interval", type=int, default=60)
+    ap.add_argument("--only-traded", action="store_true",
+                    help="skip the other metals (one connection instead of four)")
+    args = ap.parse_args()
+
+    if args.summary:
+        spread_summary()
+        return 0
+
+    load_config()
+    symbol = os.environ.get("XPT_SYMBOL", "XPTUSD")
+    names = [symbol] + ([] if args.only_traded
+                        else [s for s in EXTRA if s != symbol])
+
+    # One reader per symbol. On cTrader that is one socket each; if that is more
+    # than the box should hold, --only-traded records just the instrument the
+    # strategy actually trades, which is the one that decides GATE 1 anyway.
+    readers = {}
+    for name in names:
         try:
-            with open(csv_path) as f:
-                row_count = sum(1 for _ in f) - 1
-            log(f"xpt_m5: {row_count} rows at reconcile")
+            readers[name] = open_reader(name)
         except Exception as e:
-            log(f"reconcile failed: {e}")
+            log(f"{name}: could not open a reader ({e})")
+            if name == symbol:
+                return 1
+    if not readers:
+        return 1
 
-
-class Recorder:
-    """Subscribe to ticks, fetch bars on timer."""
-
-    def __init__(self, client):
-        self.client = client
-        self._acct = int(os.environ.get("CT_ACCOUNT_ID", "0"))
-        self._tick_timer = None
-        self._bar_timer = None
-        self._symbols = {}
-        self._bootstrapped = False
-
-    @defer.inlineCallbacks
-    def bootstrap(self):
-        """Fetch symbols, backfill bars, subscribe to ticks."""
-        global SYMBOL_ID
-        if self._bootstrapped:
-            return
-        self._bootstrapped = True
-
-        log("Recorder: authenticating and backfilling...")
-        try:
-            # Authenticate account (required before any trading operations)
-            # Increase timeout - cTrader can be slow on first auth
+    try:
+        depth = 5000 if args.backfill else 400
+        for name, reader in readers.items():
             try:
-                res = yield self.client.send(
-                    API.account_auth_req(self._acct, os.environ.get("CT_ACCESS_TOKEN", "")),
-                    responseTimeoutInSeconds=60,
-                )
-                log(f"Account {self._acct} authenticated")
+                bars = reader.closed_h1_bars(depth, minimum=1)
             except Exception as e:
-                log(f"Account auth attempt: {e} (continuing anyway)")
+                log(f"{name}: no H1 history ({e})")
+                continue
+            log(f"{name}: +{write_bars(name, bars)} H1 bars")
+            if args.backfill:
+                check_gaps(name)
 
-            # Fetch symbol list
-            res = yield self.client.send(
-                API.symbols_list_req(self._acct),
-                responseTimeoutInSeconds=60,
-            )
-            res = API.extract(res)
-            for sym in res.symbolId:
-                self._symbols[sym.name] = sym.symbolId
-
-            # Get symbol ID for XPTUSD
-            SYMBOL_ID = self._symbols.get(INSTRUMENT)
-            if not SYMBOL_ID:
-                log(f"ERROR: {INSTRUMENT} not in broker symbols")
-                # Don't stop reactor - wait for reconnection
-                self._bootstrapped = False
-                return
-
-            log(f"Recording {INSTRUMENT} (ID {SYMBOL_ID})")
-
-            # Backfill M5 bars
-            res = yield self.client.send(
-                API.trendbars_req(
-                    self._acct,
-                    SYMBOL_ID,
-                    count=2000,
-                    now_ms=int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000),
-                    lookback_days=10,
-                ),
-                responseTimeoutInSeconds=90,
-            )
-            res = API.extract(res)
-            for bar in res.trendbar:
-                ts = dt.datetime.fromtimestamp(
-                    bar.utcTimestampInMinutes * 60, tz=dt.timezone.utc
-                ).isoformat(timespec="seconds")
-                close = (bar.low + bar.deltaClose) / 100000.0
-                log_bar(ts, close, bar.volume)
-                SEEN_M5_TIMES.add(ts)
-                M5_BARS.append({"time": ts, "close": close})
-
-            log(f"Backfilled {len(res.trendbar)} M5 bars")
-
-            # Subscribe to spot ticks
-            res = yield self.client.send(
-                API.subscribe_spots_req(self._acct, [SYMBOL_ID]),
-                responseTimeoutInSeconds=60,
-            )
-            log("Subscribed to spot ticks")
-
-            self._start_bar_timer()
-            self._start_tick_timer()
-            log("Recorder ready, listening for data")
-
-        except Exception as e:
-            log(f"Bootstrap failed: {e}")
-            self._bootstrapped = False
-            # Don't stop - will retry on disconnect/reconnect
-
-    def _start_bar_timer(self):
-        """Fetch fresh M5 bars every 10 seconds."""
-
-        @defer.inlineCallbacks
-        def _refresh():
+        while True:
+            sample_spread(readers)
+            if args.once:
+                break
+            time.sleep(max(10, args.interval))
+            if dt.datetime.now(dt.timezone.utc).minute < 2:
+                for name, reader in readers.items():
+                    try:
+                        write_bars(name, reader.closed_h1_bars(48, minimum=1))
+                    except Exception as e:
+                        log(f"{name}: hourly top-up failed ({e})")
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for reader in readers.values():
             try:
-                res = yield self.client.send(
-                    API.trendbars_req(
-                        self._acct,
-                        SYMBOL_ID,
-                        count=288,
-                        now_ms=int(
-                            dt.datetime.now(dt.timezone.utc).timestamp() * 1000
-                        ),
-                        lookback_days=2,
-                    ),
-                    responseTimeoutInSeconds=60,
-                )
-                res = API.extract(res)
-                for bar in res.trendbar:
-                    ts = dt.datetime.fromtimestamp(
-                        bar.utcTimestampInMinutes * 60, tz=dt.timezone.utc
-                    ).isoformat(timespec="seconds")
-                    if ts not in SEEN_M5_TIMES:
-                        close = (bar.low + bar.deltaClose) / 100000.0
-                        log_bar(ts, close, bar.volume)
-                        SEEN_M5_TIMES.add(ts)
-                        M5_BARS.append({"time": ts, "close": close})
-            except Exception as e:
-                log(f"Bar fetch failed: {e}")
+                reader.close()
+            except Exception:
+                pass
 
-            self._bar_timer = reactor.callLater(10, _refresh)
-
-        self._bar_timer = reactor.callLater(10, _refresh)
-
-    def _start_tick_timer(self):
-        """Write spreads every minute."""
-
-        def _tick():
-            now = dt.datetime.now(dt.timezone.utc).timestamp()
-            global LAST_SPREAD_WRITE
-            if now - LAST_SPREAD_WRITE >= 60:
-                flush_spreads()
-                reconcile_daily()
-                LAST_SPREAD_WRITE = now
-            self._tick_timer = reactor.callLater(30, _tick)
-
-        self._tick_timer = reactor.callLater(30, _tick)
-
-    def on_disconnected(self, client, reason):
-        """Reset bootstrap flag on disconnect so we re-auth on reconnect."""
-        log(f"DISCONNECTED: {reason}")
-        self._bootstrapped = False
-        if self._bar_timer:
-            self._bar_timer.cancel()
-        if self._tick_timer:
-            self._tick_timer.cancel()
-
-    def on_message(self, client, message):
-        """Handle incoming spot tick events."""
-        try:
-            msg_type = type(message).__name__
-            if "ProtoOASpotEvent" in msg_type:
-                res = API.extract(message)
-                for bid_ask in res.bidAskList:
-                    if bid_ask.symbolId == SYMBOL_ID:
-                        ts = dt.datetime.fromtimestamp(
-                            bid_ask.utcTimestampInMs / 1000.0, tz=dt.timezone.utc
-                        ).isoformat(timespec="seconds")
-                        log_spread(ts, bid_ask.bid / 100000.0, bid_ask.ask / 100000.0)
-        except:
-            pass
+    spread_summary()
+    return 0
 
 
 if __name__ == "__main__":
-    log("=== XPT Phase 1 Recorder: DEMO only, no order capability ===")
-    client = API.build_client(os.environ.get("CT_HOST", "demo"))
-    rec = Recorder(client)
-    client.setConnectedCallback(lambda c: rec.bootstrap())
-    client.setDisconnectedCallback(rec.on_disconnected)
-    client.setMessageReceivedCallback(rec.on_message)
-    client.startService()
-    reactor.run()
+    raise SystemExit(main())
