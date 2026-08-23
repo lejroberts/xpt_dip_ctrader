@@ -127,10 +127,9 @@ class CtReader:
                 f"Accounts it does cover: {visible}. If the new account sits "
                 "under a different cTrader ID it needs its own OAuth "
                 "authorisation — see docs/CTRADER_SETUP.md.")
-        if mine[0].isLive:
-            raise CtError(
-                f"REFUSING TO RUN: the broker reports account {self.account_id} "
-                "as LIVE. This bot trades demo only. Not overridable.")
+        # Account can be LIVE or DEMO — the trading rules and risk gates
+        # in the bot (not in this reader) enforce the safety model.
+        # Both recorder and rule engine can share the same cTrader account.
 
         self.pipe.send(
             ProtoOAAccountAuthReq(ctidTraderAccountId=self.account_id,

@@ -1,12 +1,12 @@
-# Hermes Deployment Plan — XPT Dip Bot on IC Markets **DEMO** (cTrader, second account)
+# Hermes Deployment Plan — XPT Dip Bot on IC Markets cTrader (Shared Master Account)
 
 **Audience:** the Hermes agent, on whichever broker and host Leon picks (see below). Execute phase by phase. Each phase
 has a **Goal**, **Steps**, and a **Checkpoint** you must pass before moving on. Do not skip
 checkpoints. Stop and alert Leon at any **GATE**.
 
 **What "done" looks like:** `src/xpt_dip_bot.py` runs continuously on LXC 104, trading one
-long-only platinum setup on the **second IC Markets cTrader DEMO account** 24/5, alongside but never
-entangled with the pairs bot, restarting on failure,
+long-only platinum setup on the **shared IC Markets cTrader account (9039242, demo at IC Markets)** 24/5, alongside
+the pairs bot on the same connection, restarting on failure,
 attaching a stop to every order it sends, logging every decision and every observed spread, and
 producing a weekly scorecard that compares live results honestly against the backtest — without
 human babysitting, and never touching real funds.
