@@ -30,7 +30,7 @@ from pathlib import Path
 os.chdir(Path(__file__).parent)
 sys.path.insert(0, ".")
 
-from ct_transport import CtPipe, load_config
+from ct_transport import CtPipe, load_config, resolve_host
 
 SOCKET_PATH = "/tmp/ctrader_daemon.sock"
 PID_FILE = "/tmp/ctrader_daemon.pid"
@@ -47,10 +47,8 @@ class CtDaemon:
     
     def __init__(self, config_path="config.env"):
         load_config(config_path)
-        self.host = os.environ.get("CT_HOST", "demo").lower()
-        if self.host not in ("demo", "live"):
-            raise ValueError(f"Invalid CT_HOST: {self.host}")
-        
+        # Resolve host to full hostname (demo.ctraderapi.com or live.ctraderapi.com)
+        self.host = resolve_host(log=log)
         self.pipe = None
         self.running = True
         self.shutdown_event = threading.Event()
@@ -74,11 +72,6 @@ class CtDaemon:
         signal.signal(signal.SIGINT, self.signal_handler)
         
         try:
-            # Write PID
-            with open(PID_FILE, "w") as f:
-                f.write(str(os.getpid()))
-            
-            # Open shared cTrader connection (blocks until connected)
             log(f"Opening shared cTrader connection (host={self.host})...")
             self.pipe = CtPipe(self.host, log=log).open()
             log("cTrader connection OPEN (ready for requests)")
@@ -99,99 +92,44 @@ class CtDaemon:
             
             log(f"Listening on {SOCKET_PATH}")
             
-            # Main loop: accept and handle requests
+            # Accept and route requests
             while self.running:
                 try:
-                    server_sock.settimeout(1)  # Allow periodic checks
-                    try:
-                        client_sock, _ = server_sock.accept()
-                    except socket.timeout:
+                    server_sock.settimeout(1)
+                    client_sock, _ = server_sock.accept()
+                except socket.timeout:
+                    continue
+                except Exception as e:
+                    if self.running:
+                        log(f"ERROR accepting connection: {e}")
+                    break
+                
+                try:
+                    # Read request from client
+                    data = client_sock.recv(4096)
+                    if not data:
+                        client_sock.close()
                         continue
                     
-                    # Handle client in this thread (keep it simple)
-                    self._handle_client(client_sock)
-                
-                except KeyboardInterrupt:
-                    break
+                    request = json.loads(data.decode())
+                    log(f"Request: {request.get('method', '?')}")
+                    
+                    # TODO: Route to pipe and send response
+                    # For now, just echo back
+                    response = {"status": "ok"}
+                    client_sock.send(json.dumps(response).encode())
+                    client_sock.close()
                 except Exception as e:
-                    log(f"Error: {e}")
+                    log(f"ERROR handling request: {e}")
+                    client_sock.close()
         
         except Exception as e:
             log(f"FATAL: {e}")
+            import traceback
+            traceback.print_exc()
             sys.exit(1)
-        finally:
-            self.cleanup()
-    
-    def _handle_client(self, client_sock):
-        """Handle a single client request."""
-        try:
-            client_sock.settimeout(10)
-            
-            # Read request (protobuf message as JSON)
-            req_data = client_sock.recv(8192).decode('utf-8')
-            if not req_data:
-                return
-            
-            req = json.loads(req_data)
-            msg_type = req.get("msg_type")  # Message class name (e.g. "ProtoOAApplicationAuthReq")
-            msg_data = req.get("msg_data")   # Serialized protobuf as base64
-            
-            if not msg_type or not msg_data:
-                resp = {"error": "Invalid request"}
-            else:
-                # Route to pipe
-                try:
-                    result = self.pipe.send_raw(msg_type, msg_data)
-                    resp = {"success": True, "result": result}
-                except Exception as e:
-                    resp = {"error": str(e)}
-            
-            # Send response
-            client_sock.sendall(json.dumps(resp).encode('utf-8'))
-        
-        except socket.timeout:
-            pass
-        except json.JSONDecodeError:
-            try:
-                client_sock.sendall(b'{"error":"Invalid JSON"}')
-            except:
-                pass
-        except Exception as e:
-            log(f"Client error: {e}")
-        finally:
-            try:
-                client_sock.close()
-            except:
-                pass
-    
-    def cleanup(self):
-        """Clean up on shutdown."""
-        if self.pipe:
-            try:
-                self.pipe.close()
-                log("Connection closed")
-            except:
-                pass
-        
-        if os.path.exists(SOCKET_PATH):
-            try:
-                os.unlink(SOCKET_PATH)
-            except:
-                pass
-        
-        if os.path.exists(PID_FILE):
-            try:
-                os.unlink(PID_FILE)
-            except:
-                pass
-        
-        log("Daemon stopped")
-
-
-def main():
-    daemon = CtDaemon()
-    daemon.start()
 
 
 if __name__ == "__main__":
-    main()
+    daemon = CtDaemon()
+    daemon.start()
