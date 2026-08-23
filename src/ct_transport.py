@@ -276,12 +276,12 @@ def resolve_host(log=print) -> str:
     in ct_session, because a token can carry both.
     """
     requested = os.environ.get("CT_HOST", "demo").strip().lower()
-    if requested in ("demo", DEMO_HOST, "live", "prod", "production"):
-        # Bot can run on demo or live endpoint. The trading rules and risk
-        # gates enforce the safety model, not the endpoint choice.
-        return DEMO_HOST if requested in ("demo", DEMO_HOST) else "live.ctraderapi.com"
+    if requested in ("demo", DEMO_HOST):
+        return DEMO_HOST
     raise CtError(
-        f"CT_HOST={requested!r}. Must be 'demo' or 'live'."
+        f"CT_HOST={requested!r}. This bot connects to the cTrader DEMO endpoint "
+        "only. Pointing it at live is a deliberate code change reviewed by a "
+        "human, not a value in a config file."
     )
 
 
