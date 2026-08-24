@@ -97,5 +97,25 @@ class CtClient:
                 raise
 
 
+
+    def setConnectedCallback(self, callback):
+        """Register callback for when connected (no-op for daemon client)."""
+        self._connected_callback = callback
+        return self
+    
+    def setDisconnectedCallback(self, callback):
+        """Register callback for when disconnected (no-op for daemon client)."""
+        self._disconnected_callback = callback
+        return self
+    
+    def setMessageReceivedCallback(self, callback):
+        """Register callback for when message received (no-op for daemon client)."""
+        self._message_received_callback = callback
+        return self
+    
+    def startService(self):
+        """Start service (no-op for daemon client - daemon is already running)."""
+        return self
+
 # For backward compatibility, allow CtClient to be used as CtPipe
 __all__ = ["CtClient"]

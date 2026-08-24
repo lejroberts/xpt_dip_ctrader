@@ -19,6 +19,7 @@ from src.ct_transport import (
     save_tokens,
     resolve_host,
     CtError,
+    now_ms,
 )
 
 __all__ = [
@@ -27,4 +28,5 @@ __all__ = [
     "save_tokens",
     "resolve_host",
     "CtError",
+    "now_ms",
 ]
