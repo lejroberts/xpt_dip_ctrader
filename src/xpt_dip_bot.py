@@ -194,7 +194,11 @@ class XPTBot:
                     if self.place_buy_order(signal, current_price, signal.stop):
                         self.last_signal_bar = len(self.bars)
                 else:
-                    log(f"FLAT @ ${current_price:.2f} | Balance: ${balance:,.2f}")
+                    # Log the signal reason to show what's blocking entry
+                    # Log detailed signal metrics for monitoring
+                    ma72 = sum(b.c for b in (self.bars + [latest_bar])[-72:]) / min(72, len(self.bars + [latest_bar])) if len(self.bars + [latest_bar]) >= 72 else None
+                    price_vs_ma = f"${current_price:.2f} vs MA72 ${ma72:.2f}" if ma72 else "N/A"
+                    log(f"FLAT @ {price_vs_ma} | Balance: ${balance:,.2f} | {signal.reason if signal else 'no signal'}")
             else:
                 log(f"Data unavailable")
                 
