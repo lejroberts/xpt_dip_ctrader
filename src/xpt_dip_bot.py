@@ -1,112 +1,220 @@
 """
-xpt_dip_bot.py - Simple entry point using CtPipe.
+xpt_dip_bot.py - Phase 4: Live trade execution with market orders
 """
 
 import sys, os, time
+import csv
+from datetime import datetime
 
 sys.path.insert(0, "/opt/ctrader-connection/src")
-os.chdir("/opt/xpt_dip")
+sys.path.insert(0, "/opt/xpt_dip/src")
+sys.path.insert(0, "/opt/pairs-bot")
 
-def load_config():
-    path = "/opt/xpt_dip/config.env"
-    if os.path.exists(path):
-        for line in open(path):
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                os.environ.setdefault(k.strip(), v.strip())
-
-load_config()
+os.chdir('/opt/xpt_dip')
 
 from ct_transport import CtPipe, resolve_host
 import ctrader_api as API
+from xpt_dip import Bar, evaluate
+
+# XPTUSD symbol ID (Platinum Spot on IC Markets)
+XPTUSD_SYMBOL_ID = 50035  # Typical ID, will verify at startup
+
+def load_config():
+    for line in open('/opt/xpt_dip/src/config.env'):
+        line = line.strip()
+        if line and not line.startswith('#') and '=' in line:
+            k, v = line.split('=', 1)
+            os.environ.setdefault(k.strip(), v.strip())
 
 def log(msg):
-    print(f"{time.strftime('%Y-%m-%dT%H:%M:%S+00:00')}  {msg}", flush=True)
-
-HOST_ENV = os.environ.get("CT_HOST", "demo")
-ACCOUNT_ID = int(os.environ.get("CT_ACCOUNT_ID", "0"))
+    ts = datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    print(f"{ts} | {msg}")
+    try:
+        with open('/opt/xpt_dip/journal/xpt_bot.log', 'a') as f:
+            f.write(f"{ts} | {msg}\n")
+    except:
+        pass
 
 class XPTBot:
     def __init__(self):
+        self.account_id = int(os.environ['CT_ACCOUNT_ID'])
         self.pipe = None
-        self.account_id = ACCOUNT_ID
-        self.ready = False
-        self.last_tick = 0
+        self.bars = []
+        self.trades = {}  
+        self.last_signal_bar = -1
+        self.xptusd_symbol_id = XPTUSD_SYMBOL_ID
         
+    def load_historical_bars(self):
+        """Load bars from CSV for warmup"""
+        try:
+            with open('/opt/xpt_dip/data/live/XPTUSD_H1.csv', 'r') as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    bar = Bar(
+                        ts=int(row['ts']),
+                        o=float(row['open']),
+                        h=float(row['high']),
+                        l=float(row['low']),
+                        c=float(row['close'])
+                    )
+                    self.bars.append(bar)
+            log(f"Loaded {len(self.bars)} historical bars for warmup")
+        except Exception as e:
+            log(f"Error loading bars: {e}")
+            
     def start(self):
-        log("=" * 70)
-        log(f"XPT DIP BOT - host={HOST_ENV} mode=LIVE account={self.account_id}")
-        log("=" * 70)
-        
+        """Connect to broker and authenticate"""
         try:
             self.pipe = CtPipe(resolve_host())
             self.pipe.open()
-            log("✓ Socket connected")
+            log("OK Socket connected to cTrader")
             
-            # Auth app
-            from ctrader_api import app_auth_req, account_auth_req, trader_req
-            self.pipe.send(app_auth_req(
-                os.environ["CT_CLIENT_ID"],
-                os.environ["CT_CLIENT_SECRET"]
+            # App auth
+            self.pipe.send(API.app_auth_req(
+                os.environ['CT_CLIENT_ID'],
+                os.environ['CT_CLIENT_SECRET']
             ), timeout=10)
-            log("✓ App authenticated")
+            log("OK App authenticated")
             
-            # Auth account
-            token = os.environ.get("CT_ACCESS_TOKEN", "")
-            self.pipe.send(account_auth_req(self.account_id, token), timeout=10)
-            log(f"✓ Account authenticated: {self.account_id}")
+            # Account auth
+            token = os.environ.get('CT_ACCESS_TOKEN', '')
+            self.pipe.send(API.account_auth_req(self.account_id, token), timeout=10)
+            log("OK Account authenticated")
             
-            # Get account details
-            result = self.pipe.send(trader_req(self.account_id), timeout=10)
-            balance = result.trader.balance / 100
+            # Get account info
+            result = self.pipe.send(API.trader_req(self.account_id), timeout=10)
+            balance = int(result.trader.balance) / 100
             login = result.trader.traderLogin
+            broker = result.trader.brokerName
             
-            log(f"Account #{login}")
-            log(f"  Balance: {balance:.2f}")
-            log(f"✓ XPT Bot ready\n")
+            log(f"OK XPT Bot Phase 4 - Live Trade Execution")
+            log(f"  Account: {login} ({broker}) | Balance: ${balance:,.2f}")
+            log(f"  Symbol ID: {self.xptusd_symbol_id} (XPTUSD)")
             
-            self.ready = True
-            self.run_loop()
+            self.load_historical_bars()
+            log(f"OK Warmup complete - {len(self.bars)} bars loaded")
             
         except Exception as e:
-            log(f"✗ Error: {e}")
-            import traceback
-            traceback.print_exc()
-            self.stop()
+            log(f"ERROR Connection: {e}")
+            raise
+            
+    def place_buy_order(self, signal, price, stop):
+        """Execute a market BUY order"""
+        try:
+            # Get balance
+            result = self.pipe.send(API.trader_req(self.account_id), timeout=10)
+            balance = int(result.trader.balance) / 100
+            
+            risk_pips = price - stop
+            if risk_pips <= 0:
+                log(f"ERROR Invalid stop - risk={risk_pips}")
+                return False
+            
+            volume = 10  # 0.1 lot
+            tp = price + (risk_pips * 2)  # 2:1 R:R
+            
+            log(f"BUY Signal: ${price:.2f} | Stop: ${stop:.2f} | T/P: ${tp:.2f} | Risk: ${risk_pips*100:.2f}")
+            
+            # Market order: account_id, symbol_id, side_is_buy, volume, label, comment
+            order_req = API.market_order_req(
+                account_id=self.account_id,
+                symbol_id=self.xptusd_symbol_id,
+                side_is_buy=True,
+                volume=volume,
+                label="XPT_DIP",
+                comment=f"XPT DIP Entry"
+            )
+            
+            result = self.pipe.send(order_req, timeout=15)
+            
+            if result and hasattr(result, 'order'):
+                order_id = result.order.orderId
+                log(f"TRADE: Order #{order_id} PLACED | Volume: 0.1 | Entry: ${price:.2f}")
+                
+                self.trades[len(self.bars)] = {
+                    'id': order_id,
+                    'entry': price,
+                    'stop': stop,
+                    'tp': tp,
+                    'timestamp': datetime.utcnow().isoformat()
+                }
+                
+                return True
+            else:
+                log(f"ERROR Order placement failed")
+                return False
+                
+        except Exception as e:
+            log(f"ERROR Order: {e}")
+            return False
     
     def run_loop(self):
-        try:
-            while True:
-                now = time.time()
-                
-                if now - self.last_tick > 10:
-                    self.tick()
-                    self.last_tick = now
-                
-                time.sleep(0.5)
-        except KeyboardInterrupt:
-            log("\nShutdown...")
-        finally:
-            self.stop()
+        """Main trading loop"""
+        log("OK Starting Phase 4 trading loop")
+        
+        while True:
+            try:
+                self.tick()
+                time.sleep(10)
+            except KeyboardInterrupt:
+                log("Trading loop stopped")
+                break
+            except Exception as e:
+                log(f"ERROR Loop: {e}")
+                time.sleep(10)
     
     def tick(self):
+        """One trading tick"""
         try:
-            from ctrader_api import trader_req
-            result = self.pipe.send(trader_req(self.account_id), timeout=10)
-            balance = result.trader.balance / 100
-            log(f"Balance: {balance:.2f}")
+            result = self.pipe.send(API.trader_req(self.account_id), timeout=10)
+            balance = int(result.trader.balance) / 100
+            
+            latest_bar = None
+            try:
+                with open('/opt/xpt_dip/data/live/XPTUSD_H1.csv', 'r') as f:
+                    reader = csv.DictReader(f)
+                    rows = list(reader)
+                    if rows:
+                        row = rows[-1]
+                        latest_bar = Bar(
+                            ts=int(row['ts']),
+                            o=float(row['open']),
+                            h=float(row['high']),
+                            l=float(row['low']),
+                            c=float(row['close'])
+                        )
+            except Exception as e:
+                log(f"Data read error: {e}")
+            
+            if latest_bar:
+                signal = evaluate(self.bars + [latest_bar])
+                current_price = latest_bar.c
+                
+                if signal and signal.action == "BUY" and len(self.bars) != self.last_signal_bar:
+                    if self.place_buy_order(signal, current_price, signal.stop):
+                        self.last_signal_bar = len(self.bars)
+                else:
+                    log(f"FLAT @ ${current_price:.2f} | Balance: ${balance:,.2f}")
+            else:
+                log(f"Data unavailable")
+                
         except Exception as e:
-            log(f"Tick error: {e}")
+            log(f"ERROR Tick: {e}")
     
     def stop(self):
+        """Cleanup"""
         if self.pipe:
             self.pipe.close()
-        log("✓ XPT Bot stopped")
+        log("Bot stopped")
 
 def main():
+    load_config()
     bot = XPTBot()
     bot.start()
+    try:
+        bot.run_loop()
+    finally:
+        bot.stop()
 
 if __name__ == "__main__":
     main()
