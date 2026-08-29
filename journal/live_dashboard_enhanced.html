@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>XPT DIP Bot Dashboard</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Courier New', monospace;
+            background: #0a0a0a;
+            color: #00ff00;
+            padding: 20px;
+            line-height: 1.4;
+        }
+        
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            background: #1a1a1a;
+            border: 2px solid #00ff00;
+            padding: 20px;
+            border-radius: 5px;
+        }
+        
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+            border-bottom: 2px solid #00ff00;
+            padding-bottom: 15px;
+        }
+        
+        .header h1 {
+            font-size: 28px;
+            margin-bottom: 5px;
+        }
+        
+        .header p {
+            color: #00cc00;
+            font-size: 12px;
+        }
+        
+        .grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+        
+        .card {
+            background: #0a0a0a;
+            border: 1px solid #00ff00;
+            padding: 15px;
+            border-radius: 3px;
+        }
+        
+        .card-title {
+            color: #ffff00;
+            font-weight: bold;
+            margin-bottom: 10px;
+            text-transform: uppercase;
+            font-size: 12px;
+        }
+        
+        .card-content {
+            font-size: 13px;
+        }
+        
+        .stat {
+            display: flex;
+            justify-content: space-between;
+            margin: 5px 0;
+            padding: 3px 0;
+            border-bottom: 1px solid #003300;
+        }
+        
+        .stat-label {
+            color: #00cc00;
+        }
+        
+        .stat-value {
+            color: #ffff00;
+            font-weight: bold;
+        }
+        
+        .gate {
+            padding: 8px;
+            margin: 5px 0;
+            background: #0a0a0a;
+            border-left: 3px solid #ff0000;
+        }
+        
+        .gate.pass {
+            border-left-color: #00ff00;
+            background: #001a00;
+        }
+        
+        .gate.fail {
+            border-left-color: #ff0000;
+            background: #1a0000;
+        }
+        
+        .gate-name {
+            font-weight: bold;
+            color: #ffff00;
+            font-size: 12px;
+        }
+        
+        .gate-status {
+            color: #00ff00;
+            font-size: 11px;
+            margin-top: 2px;
+        }
+        
+        .gate.fail .gate-status {
+            color: #ff4444;
+        }
+        
+        .signal {
+            padding: 15px;
+            background: #001a00;
+            border: 2px solid #00ff00;
+            border-radius: 3px;
+            margin: 20px 0;
+        }
+        
+        .signal.buy {
+            background: #001a00;
+            border-color: #00ff00;
+        }
+        
+        .signal.flat {
+            background: #1a1a0a;
+            border-color: #cccc00;
+        }
+        
+        .signal-label {
+            color: #ffff00;
+            font-size: 12px;
+            text-transform: uppercase;
+        }
+        
+        .signal-value {
+            font-size: 24px;
+            font-weight: bold;
+            color: #00ff00;
+            margin: 10px 0;
+        }
+        
+        .signal.flat .signal-value {
+            color: #cccc00;
+        }
+        
+        .signal-reason {
+            color: #00cc00;
+            font-size: 12px;
+        }
+        
+        .full-width {
+            grid-column: 1 / -1;
+        }
+        
+        .progress-bar {
+            background: #003300;
+            height: 20px;
+            margin: 10px 0;
+            border: 1px solid #00ff00;
+            position: relative;
+            overflow: hidden;
+        }
+        
+        .progress-fill {
+            background: #00ff00;
+            height: 100%;
+            transition: width 0.3s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #000;
+            font-weight: bold;
+            font-size: 11px;
+        }
+        
+        .footer {
+            text-align: center;
+            margin-top: 30px;
+            color: #00cc00;
+            font-size: 11px;
+            border-top: 1px solid #003300;
+            padding-top: 10px;
+        }
+        
+        .error {
+            color: #ff4444;
+        }
+        
+        .warning {
+            color: #ffaa00;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>XPT DIP BOT DASHBOARD</h1>
+            <p>Real-time trading strategy monitoring</p>
+            <p id="update-time">Last updated: --:--:--</p>
+        </div>
+        
+        <div class="grid">
+            <!-- Warmup Status -->
+            <div class="card full-width">
+                <div class="card-title">Warmup Progress</div>
+                <div class="card-content">
+                    <div class="stat">
+                        <span class="stat-label">Bars Loaded:</span>
+                        <span class="stat-value" id="bars-loaded">0</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-label">Warmup Threshold:</span>
+                        <span class="stat-value" id="warmup-threshold">106</span>
+                    </div>
+                    <div class="progress-bar">
+                        <div class="progress-fill" id="warmup-progress" style="width: 0%">
+                            <span id="warmup-pct">0%</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Data Pipeline -->
+            <div class="card">
+                <div class="card-title">Data Pipeline</div>
+                <div class="card-content">
+                    <div class="stat">
+                        <span class="stat-label">Status:</span>
+                        <span class="stat-value" id="recorder-status">OFFLINE</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-label">Last Bar:</span>
+                        <span class="stat-value" id="last-bar-time">--:--</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-label">Bar Age:</span>
+                        <span class="stat-value" id="bar-age">-- hours</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-label">OHLC:</span>
+                        <span class="stat-value" id="last-bar-ohlc">--</span>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Account Status -->
+            <div class="card">
+                <div class="card-title">Account Status</div>
+                <div class="card-content">
+                    <div class="stat">
+                        <span class="stat-label">Balance:</span>
+                        <span class="stat-value" id="balance">$--</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-label">Equity:</span>
+                        <span class="stat-value" id="equity">$--</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-label">Position:</span>
+                        <span class="stat-value" id="position-status">CLOSED</span>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- Signal -->
+            <div class="card">
+                <div class="card-title">Current Signal</div>
+                <div class="card-content">
+                    <div class="stat">
+                        <span class="stat-label">Signal:</span>
+                        <span class="stat-value" id="current-signal">FLAT</span>
+                    </div>
+                    <div class="stat">
+                        <span class="stat-label">Reason:</span>
+                        <span class="stat-value" id="signal-reason">Waiting for data</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Strategy Gates -->
+        <div class="card full-width">
+            <div class="card-title">Strategy Gates (All 6 must PASS for BUY signal)</div>
+            <div class="card-content" id="gates-container">
+                <div class="gate fail">
+                    <div class="gate-name">Gate 1: Warmup (bars >= 106)</div>
+                    <div class="gate-status">Loading...</div>
+                </div>
+                <div class="gate fail">
+                    <div class="gate-name">Gate 2: Metrics (SMA, ATR computable)</div>
+                    <div class="gate-status">Loading...</div>
+                </div>
+                <div class="gate fail">
+                    <div class="gate-name">Gate 3: Price Above MA (close > 72h SMA)</div>
+                    <div class="gate-status">Loading...</div>
+                </div>
+                <div class="gate fail">
+                    <div class="gate-name">Gate 4: MA Rising (72h SMA > 24h ago)</div>
+                    <div class="gate-status">Loading...</div>
+                </div>
+                <div class="gate fail">
+                    <div class="gate-name">Gate 5: Pullback (close < 24h high)</div>
+                    <div class="gate-status">Loading...</div>
+                </div>
+                <div class="gate fail">
+                    <div class="gate-name">Gate 6: Dip Depth (in bottom 40% of range)</div>
+                    <div class="gate-status">Loading...</div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Position Details -->
+        <div class="card full-width">
+            <div class="card-title">Position Details</div>
+            <div class="card-content">
+                <div class="stat">
+                    <span class="stat-label">Status:</span>
+                    <span class="stat-value" id="position-detail">CLOSED</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">Entry Price:</span>
+                    <span class="stat-value" id="entry-price">--</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">Stop Loss:</span>
+                    <span class="stat-value" id="stop-loss">--</span>
+                </div>
+                <div class="stat">
+                    <span class="stat-label">Unrealized P&L:</span>
+                    <span class="stat-value" id="unrealized-pnl">--</span>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Recent Signals Log -->
+        <div class="card full-width">
+            <div class="card-title">Recent Signals (Last 10)</div>
+            <div class="card-content" id="signals-log" style="font-size: 11px; max-height: 200px; overflow-y: auto;">
+                <div style="color: #00cc00;">Waiting for signals...</div>
+            </div>
+        </div>
+        
+        <div class="footer">
+            <p>XPT DIP Strategy Dashboard | Updates every 30 seconds</p>
+            <p id="status-message">Loading state...</p>
+        </div>
+    </div>
+    
+    <script>
+        const STATE_FILE = '/opt/xpt_dip/journal/xpt_bot_state.json';
+        const LOG_FILE = '/opt/xpt_dip/journal/xpt_bot.log';
+        
+        function updateDashboard() {
+            fetch(STATE_FILE)
+                .then(r => r.json())
+                .then(state => {
+                    // Update timestamp
+                    const now = new Date(state.timestamp);
+                    document.getElementById('update-time').textContent = 
+                        `Last updated: ${now.toLocaleTimeString()}`;
+                    
+                    // Warmup
+                    const barsLoaded = state.bars_loaded || 0;
+                    const warmupThreshold = state.warmup_threshold || 106;
+                    const warmupPct = Math.min(100, (barsLoaded / warmupThreshold) * 100);
+                    
+                    document.getElementById('bars-loaded').textContent = barsLoaded;
+                    document.getElementById('warmup-pct').textContent = warmupPct.toFixed(0) + '%';
+                    document.getElementById('warmup-progress').style.width = warmupPct + '%';
+                    
+                    // Latest bar
+                    if (state.latest_bar) {
+                        const barTime = new Date(state.latest_bar.ts * 1000);
+                        const now = new Date();
+                        const ageHours = (now - barTime) / (1000 * 60 * 60);
+                        
+                        document.getElementById('last-bar-time').textContent = 
+                            barTime.toLocaleTimeString();
+                        document.getElementById('bar-age').textContent = 
+                            ageHours.toFixed(1) + 'h';
+                        document.getElementById('last-bar-ohlc').textContent = 
+                            `O:${state.latest_bar.o.toFixed(2)} H:${state.latest_bar.h.toFixed(2)} L:${state.latest_bar.l.toFixed(2)} C:${state.latest_bar.c.toFixed(2)}`;
+                        
+                        if (ageHours > 5) {
+                            document.getElementById('recorder-status').textContent = 'STALE';
+                            document.getElementById('recorder-status').style.color = '#ff4444';
+                        } else {
+                            document.getElementById('recorder-status').textContent = 'ONLINE';
+                            document.getElementById('recorder-status').style.color = '#00ff00';
+                        }
+                    }
+                    
+                    // Signal
+                    const signal = state.signal || 'FLAT';
+                    const signalElem = document.getElementById('current-signal');
+                    signalElem.textContent = signal;
+                    signalElem.style.color = signal === 'BUY' ? '#00ff00' : '#cccc00';
+                    document.getElementById('signal-reason').textContent = 
+                        state.reason || 'No reason provided';
+                    
+                    // Positions
+                    if (state.open_positions && Object.keys(state.open_positions).length > 0) {
+                        document.getElementById('position-status').textContent = 'OPEN';
+                        document.getElementById('position-detail').textContent = 'OPEN';
+                    } else {
+                        document.getElementById('position-status').textContent = 'CLOSED';
+                        document.getElementById('position-detail').textContent = 'CLOSED';
+                    }
+                    
+                    document.getElementById('status-message').textContent = 'Status: Running normally';
+                })
+                .catch(e => {
+                    document.getElementById('status-message').textContent = 
+                        'Status: ' + e.message + ' (file may not exist yet)';
+                    document.getElementById('recorder-status').textContent = 'OFFLINE';
+                    document.getElementById('recorder-status').style.color = '#ff4444';
+                });
+        }
+        
+        // Update on load and every 30 seconds
+        updateDashboard();
+        setInterval(updateDashboard, 30000);
+    </script>
+</body>
+</html>
